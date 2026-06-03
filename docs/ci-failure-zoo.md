@@ -1,103 +1,133 @@
 # CI Failure Zoo
 
-PatchRail v0.1 ships a small, synthetic CI failure zoo so classifier changes can
-be reviewed with evidence instead of intuition. Each case has two files:
+The CI Failure Zoo is a curated collection of **sanitized** CI failure fixtures.
+Each fixture captures a real-world CI failure shape (logs + metadata) that
+`patchrail` can classify, triage, and benchmark against — without leaking any
+private or sensitive data.
 
-- `*.log`: an anonymized, minimal CI log.
-- `*.expected.json`: the expected `failure_class` and minimum confidence.
+This document is the single, authoritative contributor path for adding a new
+sanitized fixture. If you follow the steps below you will not have to guess
+which files to create or which commands to run.
 
-The fixture set is intentionally local-first. It does not require network
-access, repository write permissions, billing, or an external model call.
+---
 
-## Current Coverage
-
-The fixture zoo currently contains 101 cases across these root-cause families:
-
-- `github_actions_workflow`
-- `go_test_failure`
-- `javascript_lint`
-- `node_dependency_install`
-- `python_dependency_resolution`
-- `python_test_failure`
-- `rust_test_failure`
-- `typescript_typecheck`
-
-Node and TypeScript coverage includes lockfile drift, peer dependency conflicts,
-immutable install drift, workspace protocol drift, engine mismatch, import/type
-drift, JSX prop mismatches, route parameter type narrowing, overload errors and
-schema drift.
-
-Python dependency-resolution coverage includes missing distributions,
-conflicting constraints, Python version markers, yanked releases, Poetry solver
-conflicts, pip-tools conflicts, uv resolution failures, extras conflicts, tox
-constraint drift, build dependency misses, prerelease ranges, platform wheel
-selectors and transitive solver conflicts.
-
-The current set also includes additional Go, Rust, JavaScript lint, GitHub
-Actions workflow, and Python test variants so the benchmark crosses the v0.2
-100-fixture bar without needing external logs or private repository data.
-
-Run the benchmark:
+## TL;DR — the one clear path
 
 ```bash
-patchrail ci benchmark examples/ci-triage --format markdown
-patchrail ci benchmark examples/ci-triage --format json
-patchrail ci fixture-check examples/ci-triage --format json
+# 1. Redact a raw CI log into a sanitized fixture log.
+patchrail redact --input raw-ci.log --output tests/fixtures/ci/<slug>/failed.log
+
+# 2. Add the fixture metadata (see "Expected metadata" below).
+#    tests/fixtures/ci/<slug>/meta.json
+
+# 3. Verify the fixture is well-formed and fully redacted.
+patchrail ci fixture-check tests/fixtures/ci/<slug>
+
+# 4. Confirm the fixture classifies as expected against the benchmark suite.
+patchrail ci benchmark tests/fixtures/ci/<slug>
 ```
 
-The command exits with status `0` only when every fixture matches its expected
-classification and confidence floor.
+If all four commands succeed, open a pull request. That's the whole path.
 
-`fixture-check` is the pre-PR hygiene gate for new fixtures. It checks that each
-`.log` file has a neighboring `.expected.json`, that the expected class and
-confidence floor still match the local classifier, and that the redactor does
-not see obvious secrets, emails, or home paths in the fixture text.
+---
 
-## Adding A Fixture
+## 1. Fixture layout and naming
 
-1. Redact the log before committing it.
-2. Remove tokens, emails, private repository names, user names, and local home
-   paths.
-3. Reduce the log to the shortest evidence that still represents the failure.
-4. Add the log under `examples/ci-triage/<name>.log`.
-5. Add `examples/ci-triage/<name>.expected.json`.
-6. Run `patchrail ci fixture-check examples/ci-triage --format json`.
-7. Run `patchrail ci benchmark examples/ci-triage --format json`.
-8. Include the evidence lines, fixture-check result, and benchmark result in the
-   pull request.
+Every fixture lives in its own directory under `tests/fixtures/ci/`:
 
-Expected files use this shape:
+```
+tests/fixtures/ci/
+  <slug>/
+    failed.log     # required: the sanitized CI failure log
+    meta.json      # required: fixture metadata (see below)
+```
+
+Naming rules for `<slug>`:
+
+- Use lowercase letters, digits, and hyphens only (e.g. `pytest-import-error`).
+- Make the slug describe the *failure shape*, not the project it came from.
+- Keep it short but unambiguous; avoid dates, ticket numbers, or usernames.
+
+## 2. Redaction
+
+Raw CI logs frequently contain secrets, tokens, internal hostnames, employee
+names, and absolute paths. **Never commit a raw log.** Always run it through
+the redactor first:
+
+```bash
+patchrail redact --input raw-ci.log --output tests/fixtures/ci/<slug>/failed.log
+```
+
+`patchrail redact` removes/obfuscates common sensitive patterns. After running
+it, manually skim `failed.log` and confirm there is nothing private left:
+
+- No tokens, API keys, or credentials.
+- No internal hostnames, IPs, or URLs.
+- No personal names or email addresses.
+- No absolute paths that reveal a private directory structure.
+
+Redaction is a best-effort tool, not a guarantee — the human review step is
+required.
+
+## 3. Expected metadata
+
+Each fixture must include a `meta.json` describing what the fixture is and what
+`patchrail` is expected to conclude about it. Use this shape:
 
 ```json
 {
-  "failure_class": "python_test_failure",
-  "minimum_confidence": 0.7
+  "slug": "pytest-import-error",
+  "summary": "Short, human-readable description of the failure shape.",
+  "category": "import-error",
+  "expected_classification": "import-error",
+  "source": "sanitized",
+  "redacted": true
 }
 ```
 
-## Redaction Rules
+Field reference:
 
-Do not commit raw CI logs that contain secrets, personal data, private paths, or
-customer/repository identifiers. Use the local redactor first:
+| Field                    | Required | Description                                                        |
+| ------------------------ | -------- | ------------------------------------------------------------------ |
+| `slug`                   | yes      | Must match the fixture directory name.                             |
+| `summary`                | yes      | One-line description of the failure shape.                         |
+| `category`               | yes      | Broad failure family (e.g. `import-error`, `timeout`, `flaky`).    |
+| `expected_classification`| yes      | The classification `patchrail` should produce for this fixture.    |
+| `source`                 | yes      | Always `"sanitized"` for contributed fixtures.                     |
+| `redacted`               | yes      | Always `true` — confirms the log has been through `patchrail redact`. |
+
+## 4. Verification
+
+Two commands verify your fixture before you open a pull request.
+
+### `patchrail ci fixture-check`
+
+Validates that the fixture directory is well-formed: required files exist,
+`meta.json` matches the schema above, the `slug` matches the directory, and the
+log appears to be redacted.
 
 ```bash
-patchrail redact --log failed.log > failed.redacted.log
-patchrail ci explain --redact --log failed.log
+patchrail ci fixture-check tests/fixtures/ci/<slug>
 ```
 
-If a log cannot be safely reduced or redacted, do not add it as a public
-fixture. Create a minimal synthetic reproduction instead.
+### `patchrail ci benchmark`
 
-Use the [CI failure fixture issue template](../.github/ISSUE_TEMPLATE/ci_failure_fixture.md)
-when requesting or proposing a new fixture.
+Runs `patchrail`'s classifier over the fixture and confirms the result matches
+`expected_classification` in `meta.json`.
 
-Maintainers who want to test PatchRail before contributing a fixture can follow
-the [maintainer pilot guide](pilot-guide.md). The pilot path is read-only:
-redact a log, classify it locally, review the report, and share only safe
-evidence or a sanitized fixture.
+```bash
+patchrail ci benchmark tests/fixtures/ci/<slug>
+```
 
-## Non-Goals
+---
 
-The fixture zoo is not a leaderboard and does not justify automatic write
-actions. It exists to improve local classification quality and to make
-maintainer review easier.
+## Checklist before opening a PR
+
+- [ ] Fixture lives in `tests/fixtures/ci/<slug>/` with a descriptive slug.
+- [ ] `failed.log` was produced by `patchrail redact` and reviewed by hand.
+- [ ] `meta.json` is present and complete (all required fields).
+- [ ] `patchrail ci fixture-check tests/fixtures/ci/<slug>` passes.
+- [ ] `patchrail ci benchmark tests/fixtures/ci/<slug>` passes.
+
+That's the complete contributor path. See `CONTRIBUTING.md` for general
+repository contribution guidelines.
